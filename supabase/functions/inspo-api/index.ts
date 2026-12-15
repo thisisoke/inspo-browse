@@ -248,38 +248,21 @@ async function commitUpload(body: any) {
   return { item: (await shapeItems([data]))[0] };
 }
 
-async function transcribe(id: string) {
-  const key = Deno.env.get("OPENAI_API_KEY");
-  const { data: media } = await sb.from("inspo_media").select("*").eq("item_id", id).eq("type", "audio").limit(1).single();
-  if (!media?.storage_path) throw new Error("No audio file on that item");
-  if (!key) {
-    await sb.from("inspo_audio").update({ status: "needs_key", error: "Set OPENAI_API_KEY to enable transcription", updated_at: new Date().toISOString() }).eq("item_id", id);
-    return { status: "needs_key" };
-  }
-  await sb.from("inspo_audio").update({ status: "transcribing", error: null }).eq("item_id", id);
-  try {
-    const { data: blob, error } = await sb.storage.from(BUCKET).download(media.storage_path);
-    if (error || !blob) throw new Error(error?.message ?? "Could not read the audio");
-    if (blob.size > 25 * 1024 * 1024) throw new Error("Audio is over 25 MB, the transcription limit");
-    const form = new FormData();
-    form.append("file", blob, media.storage_path.split("/").pop() ?? "clip.m4a");
-    form.append("model", "whisper-1");
-    form.append("response_format", "verbose_json");
-    const r = await fetch("https://api.openai.com/v1/audio/transcriptions", { method: "POST", headers: { authorization: `Bearer ${key}` }, body: form });
-    if (!r.ok) throw new Error(`Transcription failed (${r.status}): ${(await r.text()).slice(0, 200)}`);
-    const t = await r.json();
-    const segments = (t.segments ?? []).map((s: any) => ({ start: s.start, end: s.end, text: String(s.text).trim() }));
-    await sb.from("inspo_audio").update({
-      status: "done", transcript: t.text, segments, language: t.language, duration_s: t.duration ?? null,
-      provider: "openai/whisper-1", error: null, updated_at: new Date().toISOString(),
-    }).eq("item_id", id);
-    const { data: item } = await sb.from("inspo_items").update({ body: t.text }).eq("id", id).select("title,body").single();
-    if (item) await categorize(id, item);
-    return { status: "done" };
-  } catch (e) {
-    await sb.from("inspo_audio").update({ status: "error", error: String((e as Error).message), updated_at: new Date().toISOString() }).eq("item_id", id);
-    throw e;
-  }
+// Transcription runs in the browser (Whisper); the server only stores the result.
+async function saveTranscript(id: string, body: any) {
+  const segments = (Array.isArray(body.segments) ? body.segments : []).slice(0, 5000)
+    .map((s: any) => ({ start: Number(s.start) || 0, end: Number(s.end) || 0, text: String(s.text ?? "").trim() }))
+    .filter((s: any) => s.text);
+  const text = String(body.text ?? segments.map((s: any) => s.text).join(" ")).trim().slice(0, 200_000);
+  const { error } = await sb.from("inspo_audio").upsert({
+    item_id: id, status: "done", transcript: text, segments, language: body.language ?? null,
+    duration_s: body.duration_s ?? null, provider: String(body.provider ?? "browser/whisper").slice(0, 80),
+    error: null, updated_at: new Date().toISOString(),
+  });
+  if (error) throw new Error(error.message);
+  const { data: item } = await sb.from("inspo_items").update({ body: text }).eq("id", id).select("title,body").single();
+  if (item) await categorize(id, item);
+  return { status: "done" };
 }
 
 Deno.serve(async (req) => {
@@ -302,7 +285,7 @@ Deno.serve(async (req) => {
         if (error) throw new Error(error.message);
         return json({ ok: true });
       }
-      if (a === "audio" && b && c === "transcribe") return json(await transcribe(b));
+      if (a === "audio" && b && c === "transcript") return json(await saveTranscript(b, body));
       if (a === "audio" && b && c === "notes") {
         const { error } = await sb.from("inspo_audio").update({ notes: body.notes ?? [] }).eq("item_id", b);
         if (error) throw new Error(error.message);

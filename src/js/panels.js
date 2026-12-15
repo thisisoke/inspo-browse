@@ -1,4 +1,5 @@
 import { AuthError, api, putFile, setKey } from "./api.js"
+import { transcribeBlob } from "./whisper.js"
 
 function el(tag, className, text) {
   const node = document.createElement(tag)
@@ -179,10 +180,21 @@ export function mountAdd({ onAdded, onAuthLost }) {
       line.textContent = `${file.name} — saved`
       line.className = "ok"
       onAdded()
-      if (kind === "audio") {
-        line.textContent = `${file.name} — saved, transcribing`
-        const result = await api.transcribe(item.id)
-        line.textContent = result.status === "needs_key" ? `${file.name} — saved (transcription needs an OpenAI key)` : `${file.name} — transcribed`
+      if (kind === "audio" || file.type.startsWith("video/")) {
+        if (file.size > 400 * 1024 * 1024) {
+          line.textContent = `${file.name} — saved (too large to transcribe in the browser)`
+          return
+        }
+        try {
+          const transcript = await transcribeBlob(file, (status) => {
+            line.textContent = `${file.name} — ${status}`
+          })
+          await api.saveTranscript(item.id, transcript)
+          line.textContent = `${file.name} — transcribed`
+        } catch (error) {
+          line.textContent = `${file.name} — saved, but transcription failed: ${error.message}`
+          line.className = "bad"
+        }
         onAdded()
       }
     }, line)

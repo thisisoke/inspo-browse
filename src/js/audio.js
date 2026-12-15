@@ -1,4 +1,5 @@
 import { api } from "./api.js"
+import { transcribeBlob } from "./whisper.js"
 
 const fmt = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`
 
@@ -106,7 +107,6 @@ export function renderAudio(item) {
     const status = audio.status
     const message =
       status === "transcribing" ? "Listening…"
-      : status === "needs_key" ? "Transcription is switched off until an OpenAI key is added."
       : status === "error" ? `Transcription failed: ${audio.error || "unknown error"}`
       : "No transcript yet."
     const note = el("p", "audio-status", message)
@@ -116,15 +116,18 @@ export function renderAudio(item) {
       retry.type = "button"
       retry.addEventListener("click", async () => {
         retry.disabled = true
-        note.textContent = "Listening…"
         try {
-          const result = await api.transcribe(item.id)
-          if (result.status === "needs_key") note.textContent = "Transcription is switched off until an OpenAI key is added."
-          else document.dispatchEvent(new CustomEvent("inspo-refresh"))
+          note.textContent = "Fetching audio"
+          const blob = await (await fetch(audio.url)).blob()
+          const transcript = await transcribeBlob(blob, (text) => {
+            note.textContent = `Transcribing: ${text}`
+          })
+          await api.saveTranscript(item.id, transcript)
+          document.dispatchEvent(new CustomEvent("inspo-refresh"))
         } catch (error) {
           note.textContent = `Transcription failed: ${error.message}`
+          retry.disabled = false
         }
-        retry.disabled = false
       })
       root.appendChild(retry)
     }
