@@ -32,7 +32,8 @@ create table if not exists public.inspo_items (
   categorized_at timestamptz,
   created_at    timestamptz not null default now()
 );
-create unique index if not exists inspo_items_dedupe on public.inspo_items (source, external_id) where external_id is not null;
+-- Plain unique index (not partial) so ON CONFLICT (source, external_id) works; NULLs stay distinct.
+create unique index if not exists inspo_items_dedupe on public.inspo_items (source, external_id);
 create index if not exists inspo_items_saved on public.inspo_items (saved_at desc);
 create index if not exists inspo_items_theme on public.inspo_items (theme_id);
 

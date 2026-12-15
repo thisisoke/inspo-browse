@@ -1,5 +1,6 @@
 // inspo-api: the only door into the inspo_* tables and the `inspo` storage bucket.
-// Auth: every request must carry the owner key in `x-inspo-key` (secret INSPO_KEY).
+// Auth: every request must carry the owner key in `x-inspo-key`. The key is checked against a
+// SHA-256 hash in inspo_settings (or, if set, the INSPO_KEY secret).
 // The function runs with the service role, so RLS stays locked for everyone else.
 import { createClient } from "npm:@supabase/supabase-js@2";
 
@@ -22,6 +23,26 @@ function safeEqual(a: string, b: string) {
   let d = 0;
   for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return d === 0;
+}
+
+async function sha256(v: string) {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(v));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+let hashCache: { hash: string; at: number } | null = null;
+async function ownerHash() {
+  if (hashCache && Date.now() - hashCache.at < 30_000) return hashCache.hash;
+  const { data } = await sb.from("inspo_settings").select("value").eq("key", "owner_key_sha256").maybeSingle();
+  hashCache = { hash: data?.value ?? "", at: Date.now() };
+  return hashCache.hash;
+}
+async function authorized(req: Request) {
+  const key = req.headers.get("x-inspo-key") ?? "";
+  if (!key) return false;
+  const envKey = Deno.env.get("INSPO_KEY");
+  if (envKey && safeEqual(key, envKey)) return true;
+  const hash = await ownerHash();
+  return !!hash && safeEqual(await sha256(key), hash);
 }
 
 // ---------- rule-based categorizer (same idea as the original themes.js) ----------
@@ -263,8 +284,7 @@ async function transcribe(id: string) {
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
-  const secret = Deno.env.get("INSPO_KEY") ?? "";
-  if (!secret || !safeEqual(req.headers.get("x-inspo-key") ?? "", secret)) return json({ error: "unauthorized" }, 401);
+  if (!(await authorized(req))) return json({ error: "unauthorized" }, 401);
   const url = new URL(req.url);
   const parts = url.pathname.replace(/^\/(functions\/v1\/)?inspo-api\/?/, "").split("/").filter(Boolean);
   const [a, b, c] = parts;
