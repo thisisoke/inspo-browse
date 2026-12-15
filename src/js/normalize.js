@@ -13,6 +13,8 @@ import {
   wordCount,
 } from "./text.js"
 
+export const SOURCES = ["x", "threads", "like", "instagram", "pinterest", "link", "upload", "audio"]
+
 function cleanHandle(value) {
   return String(value || "").replace(/^@/, "").trim()
 }
@@ -49,6 +51,7 @@ function motionOf(type) {
 }
 
 function videoUrlOf(entry) {
+  if (entry.trusted) return safeHttpUrl(String(entry.video_url || ""))
   const rawVideo = String(entry.video_url || "")
   if (!rawVideo.includes("..") && !rawVideo.includes("\\")) {
     const local = rawVideo.replace(/^\//, "")
@@ -75,9 +78,9 @@ function mediaFromRaw(raw, source) {
     if (entry && typeof entry === "object") {
       const posterField = typeof entry.poster === "string" ? entry.poster : ""
       const urlField = typeof entry.url === "string" ? entry.url : ""
-      const preferred = localSrc(entry.src || localPath || "") || localSrc(urlField) || localSrc(posterField)
+      const preferred = (entry.trusted ? safeHttpUrl(String(entry.src || "")) : "") || localSrc(entry.src || localPath || "") || localSrc(urlField) || localSrc(posterField)
       const remoteStill = [urlField, posterField].find((value) => /^https?:/i.test(value)) || ""
-      const remoteUrl = source === "x" || source === "like" ? pbs(remoteStill, "large") : ""
+      const remoteUrl = source === "x" || source === "like" ? pbs(remoteStill, "large") : (entry.hotlink ? safeHttpUrl(remoteStill) : "")
       const motion = motionOf(entry.type || "")
       const src = preferred || remoteUrl
       const videoUrl = motion ? videoUrlOf(entry) : ""
@@ -150,7 +153,7 @@ function assignRole(item) {
 }
 
 export function normalizeItem(raw, fallbackSource, sourceIndex = 0) {
-  const source = raw.source === "threads" || raw.source === "x" || raw.source === "like" ? raw.source : fallbackSource
+  const source = SOURCES.includes(raw.source) ? raw.source : fallbackSource
   const handle = cleanHandle(raw.author?.handle || raw.author_handle || "")
   const name = decodeEntities(raw.author?.name || raw.author_name || "").trim()
   const rawText = source === "threads"
@@ -266,6 +269,8 @@ export function issueDateFrom(generatedAt, items) {
   return formatIssueDate(stamp)
 }
 
+const SOURCE_LABELS = { x: "X", like: "X", threads: "Threads", instagram: "Instagram", pinterest: "Pinterest", link: "Link", upload: "Upload", audio: "Audio" }
+
 export function namesOf(item) {
   const handle = item.author.handle
   const name = item.author.name
@@ -274,7 +279,7 @@ export function namesOf(item) {
   const secondary = []
   if (!same && handle) secondary.push(`@${handle}`)
   if (item.dateLabel) secondary.push(item.dateLabel)
-  secondary.push(item.source === "threads" ? "Threads" : "X")
+  secondary.push(SOURCE_LABELS[item.source] || "X")
   if (item.pure && item.motion === "video") secondary.push("Video")
   if (item.pure && item.motion === "gif") secondary.push("GIF")
   return { primary, secondary: secondary.join(" · ") }

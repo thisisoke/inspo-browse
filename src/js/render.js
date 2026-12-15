@@ -1,4 +1,5 @@
 import { rowPlan } from "./layout.js"
+import { renderAudio } from "./audio.js"
 import { accessLabel } from "./normalize.js"
 
 function externalLinkReady(href) {
@@ -200,7 +201,10 @@ function addHandles(card) {
 
 export function renderCard(item, eager) {
   const card = pieceArticle(item)
-  if (item.media.length > 1) card.appendChild(renderGrid(item, eager))
+  if (item.audio) {
+    card.classList.add("is-text", "is-audio")
+    card.appendChild(renderAudio(item))
+  } else if (item.media.length > 1) card.appendChild(renderGrid(item, eager))
   else if (item.media.length === 1) card.appendChild(renderSolo(item, eager))
   else {
     card.classList.add("is-text")

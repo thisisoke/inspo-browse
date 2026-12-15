@@ -1,11 +1,13 @@
 import { clearStoredLayout, mountBoard } from "./board.js"
 import { mountFullscreen } from "./fullscreen.js"
 import { paintMark } from "./mark.js"
-import { mergeItems, normalizeItem, unwrapFile, withLikes } from "./normalize.js"
+import { AuthError, adoptKeyFromHash, api, getKey } from "./api.js"
+import { fromApi, searchText } from "./library.js"
+import { mountAdd, mountSearch, showLock } from "./panels.js"
 import { applyAppearance, configureSettings, mountSettings, readSettings, syncMotionClass, visibleItem } from "./settings.js"
 import { formatUpdateStamp } from "./text.js"
-import { classifyItem } from "./themes.js"
 
+adoptKeyFromHash()
 configureSettings("pinfield.settings.v1")
 applyAppearance()
 syncMotionClass()
@@ -111,6 +113,21 @@ let labels = FALLBACK_LABELS
 let settingsReady = false
 let starting = false
 
+let query = ""
+let reportSearch = () => {}
+
+function applySearch() {
+  const cards = [...document.querySelectorAll(".world .card")]
+  const byId = new Map(allItems.map((item) => [item.id, searchText(item)]))
+  let matches = 0
+  for (const card of cards) {
+    const hit = !query || (byId.get(card.dataset.id) || "").includes(query)
+    card.classList.toggle("is-dim", !hit)
+    if (hit) matches += 1
+  }
+  reportSearch(matches, cards.length)
+}
+
 function showBoard() {
   unmount()
   mounted = false
@@ -124,12 +141,13 @@ function showBoard() {
   showStatus("hidden")
   unmount = mountBoard(viewport, items, themeFile) || (() => {})
   mounted = true
+  applySearch()
 }
 
 async function start() {
   if (starting) return
   starting = true
-  showStatus("loading")
+  if (!mounted) showStatus("loading")
   try {
     let ui = { title: "Pinfield", label: "Pinfield", mark: "logo", labels: {} }
     try {
@@ -139,38 +157,27 @@ async function start() {
     }
     labels = applyUi(ui)
 
-    let board
-    try {
-      board = await readFile("data/board.json")
-    } catch {
-      showStatus("error")
+    if (!getKey()) {
+      showLock(start)
+      showStatus("hidden")
       return
     }
-
-    const books = unwrapFile(board.bookmarks || [])
-    const threads = board.threads === false ? { generated_at: null, items: [] } : unwrapFile(board.threads || [])
-    const likes = unwrapFile(board.likes || [])
-    const bookmarks = mergeItems(
-      books.items.map((item, index) => normalizeItem(item, "x", index)),
-      threads.items.map((item, index) => normalizeItem(item, "threads", index)),
-      board.bookmarkLimit,
-    )
-    const items = withLikes(
-      bookmarks,
-      likes.items.map((item, index) => normalizeItem(item, "like", index)),
-      board.likeLimit,
-    )
+    let data
     try {
-      themeFile = await readFile("data/themes.json")
-    } catch {
-      themeFile = { order: [], themes: [] }
+      data = await api.items("?limit=1000")
+    } catch (error) {
+      if (error instanceof AuthError) {
+        showLock(start, "That key didn't work. Try again.")
+        showStatus("hidden")
+      } else showStatus("error")
+      return
     }
-    const themeList = Array.isArray(themeFile.themes) ? themeFile.themes : []
-    for (const item of items) {
-      const theme = classifyItem(item, themeList)
-      item.theme = theme.id
-      item.themeLabel = theme.label
-    }
+    const themeList = data.themes || []
+    themeFile = { order: themeList.map((theme) => theme.id), themes: themeList }
+    const labelOf = new Map(themeList.map((theme) => [theme.id, theme.label]))
+    const items = data.items.map((row, index) => fromApi(row, index))
+    for (const item of items) item.themeLabel = labelOf.get(item.theme) || "Other"
+    const board = { generated_at: new Date().toISOString() }
     const updateLabel = formatUpdateStamp(board.generated_at || "")
     if (updateLabel && updatedEl) updatedEl.textContent = updateLabel
     allItems = items
@@ -179,6 +186,7 @@ async function start() {
       return
     }
     showBoard()
+    applySearch()
   } catch {
     showStatus("error")
   } finally {
@@ -211,11 +219,25 @@ function watchSettings() {
   mountFullscreen({ enter: labels.fullscreenEnter, exit: labels.fullscreenExit })
 }
 
+reportSearch = mountSearch((value) => {
+  query = value
+  applySearch()
+})
+mountAdd({
+  onAdded: () => refresh(),
+  onAuthLost: () => showLock(start, "Your key was rejected. Enter it again."),
+})
+document.addEventListener("inspo-refresh", () => refresh())
+
+async function refresh() {
+  starting = false
+  await start()
+}
+
 statusAction?.addEventListener("click", () => {
   if (statusAction.dataset.action === "retry") start()
   else {
-    const button = document.querySelector("#settings")
-    if (button && button.getAttribute("aria-expanded") !== "true") button.click()
+    document.querySelector("#add")?.click()
   }
 })
 

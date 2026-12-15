@@ -10,6 +10,16 @@ Light mode uses the Pinfield palette: Nuit `#09183D` for text, Outremer `#173BF2
 
 The published site only contains the posts that are on the board. Tokens and cookies stay out of the repository.
 
+## Supabase backend (this fork)
+
+This fork reads from Supabase instead of static JSON. See `supabase/`:
+
+- `migrations/001_inspo_schema.sql`: `inspo_items`, `inspo_media`, `inspo_audio`, `inspo_themes`, `inspo_category_history`, plus a private `inspo` storage bucket. RLS is on with no policies, so the public key can read nothing.
+- `functions/inspo-api`: the only door in. It needs the owner key in an `x-inspo-key` header (Edge Function secret `INSPO_KEY`). Optional secret `OPENAI_API_KEY` turns on audio transcription.
+- Categories live on each item (`theme_id`, `tags`, `summary`, `categorized_by`). Every change is logged in `inspo_category_history`, and `inspo_set_category(...)` recategorizes an item while keeping the trail.
+- `INSPO_KEY=... node scripts/import.mjs [--sample]` pushes existing Pinfield JSON files into the database.
+- Open the site once with `/#key=YOUR_KEY` to sign a new device in.
+
 ## Let your AI agent set it up
 
 Paste the prompt in [AGENT_PROMPT.md](AGENT_PROMPT.md) into Cursor, Claude Code, Codex, Grok Bot, or a ChatGPT agent. It installs Pinfield, collects your X bookmarks and likes and your Threads saved posts, deploys the site, and refreshes it on its own. You do not create an X developer app or any token.
