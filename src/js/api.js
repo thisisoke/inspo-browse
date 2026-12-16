@@ -1,11 +1,11 @@
-import { API_BASE } from "./config.js"
+import { API_BASE, BAKED_KEY } from "./config.js"
 
 const KEY = "inspo.key"
 
 export class AuthError extends Error {}
 
 export function getKey() {
-  return localStorage.getItem(KEY) || ""
+  return localStorage.getItem(KEY) || BAKED_KEY || ""
 }
 export function setKey(value) {
   localStorage.setItem(KEY, value.trim())
