@@ -32,6 +32,23 @@ const TOOLS = {
       required: ["dimension", "assignments"],
     },
   },
+  recall: {
+    name: "pick_prior_view",
+    description: "Decide whether an earlier saved view is a useful starting point for the new request.",
+    input_schema: {
+      type: "object",
+      properties: {
+        viewId: { type: "string", description: "The id of the best earlier view, or an empty string if none helps" },
+        relation: {
+          type: "string",
+          enum: ["same", "refine", "related", "none"],
+          description: "same = the new request would give essentially the same grouping; refine = it builds on, narrows or extends the earlier one; related = only the label vocabulary is worth reusing; none = nothing helps",
+        },
+        reason: { type: "string", description: "One short sentence for the user" },
+      },
+      required: ["viewId", "relation", "reason"],
+    },
+  },
   find: {
     name: "report_matches",
     description: "Report which items fit the user's request.",
@@ -53,13 +70,19 @@ const TOOLS = {
 }
 
 function prompt(mode, body, items) {
+  if (mode === "recall") {
+    return `The user is about to ask for this new way of organizing their library: "${body.instruction}"\nThese are earlier views they have saved, newest first:\n<views>\n${JSON.stringify(body.views)}\n</views>\nPick the single most useful earlier view, or none. Be strict about "same".`
+  }
   const data = `<items>\n${JSON.stringify(items)}\n</items>`
   if (mode === "organize") {
     const existing = Array.isArray(body.existingLabels) && body.existingLabels.length
       ? `Labels already in use for this dimension (reuse them when they fit, add new ones only when needed): ${JSON.stringify(body.existingLabels.slice(0, 30))}.\n`
       : ""
     const dim = body.dimension ? `Use the dimension name "${String(body.dimension).slice(0, 40)}".\n` : ""
-    return `The user wants to organize their library by: "${body.instruction}"\n${dim}${existing}Give every item exactly one label. Use roughly 3-10 distinct labels overall, consistent across items.\n${data}`
+    const refining = items.some((item) => item.previous)
+      ? "Items carry a `previous` label from an earlier version of this view. Treat it as the starting point: keep an item's previous label unless the new request clearly calls for a change.\n"
+      : ""
+    return `The user wants to organize their library by: "${body.instruction}"\n${dim}${existing}${refining}Give every item exactly one label. Use roughly 3-10 distinct labels overall, consistent across items.\n${data}`
   }
   return `The user is looking for: "${body.instruction}"\nReturn the items that genuinely fit, with a short reason each. Return none if nothing fits. Do not stretch.\n${data}`
 }
@@ -81,9 +104,20 @@ export default async (req) => {
   } catch {
     return json({ error: "Bad request" }, 400)
   }
-  const mode = body.mode === "find" ? "find" : "organize"
+  const mode = body.mode === "find" ? "find" : body.mode === "recall" ? "recall" : "organize"
   const instruction = String(body.instruction || "").trim().slice(0, 500)
   const clip = (v, n) => String(v || "").replace(/\s+/g, " ").trim().slice(0, n)
+  if (mode === "recall") {
+    const views = (Array.isArray(body.views) ? body.views : []).slice(0, 40).map((view) => ({
+      id: String(view.id),
+      instruction: clip(view.instruction, 200),
+      dimension: clip(view.dimension, 40),
+      labels: (Array.isArray(view.labels) ? view.labels : []).slice(0, 12).map((label) => clip(label, 40)),
+      created: clip(view.created, 10),
+    }))
+    if (!instruction || !views.length) return json({ viewId: "", relation: "none", reason: "" })
+    return await callClaude(apiKey, mode, { instruction, views }, [], views.map((view) => view.id))
+  }
   const items = (Array.isArray(body.items) ? body.items : []).slice(0, BATCH_MAX).map((item) => ({
     id: String(item.id),
     source: clip(item.source, 20),
@@ -92,9 +126,14 @@ export default async (req) => {
     author: clip(item.author, 60),
     theme: clip(item.theme, 40),
     tags: Array.isArray(item.tags) ? item.tags.slice(0, 8).map((t) => clip(t, 30)) : [],
+    ...(item.previous ? { previous: clip(item.previous, 40) } : {}),
   }))
   if (!instruction || !items.length) return json({ error: "Need an instruction and at least one item" }, 400)
 
+  return await callClaude(apiKey, mode, { ...body, instruction }, items, items.map((item) => item.id), clip)
+}
+
+async function callClaude(apiKey, mode, body, items, validIds, clip = (v, n) => String(v || "").trim().slice(0, n)) {
   const tool = TOOLS[mode]
   const response = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
@@ -103,7 +142,7 @@ export default async (req) => {
       model: MODEL,
       max_tokens: 4096,
       system: SYSTEM,
-      messages: [{ role: "user", content: prompt(mode, { ...body, instruction }, items) }],
+      messages: [{ role: "user", content: prompt(mode, body, items) }],
       tools: [tool],
       tool_choice: { type: "tool", name: tool.name },
     }),
@@ -117,17 +156,23 @@ export default async (req) => {
   const call = (message.content || []).find((part) => part.type === "tool_use")
   if (!call) return json({ error: "Claude didn't return an answer" }, 502)
 
-  const valid = new Set(items.map((item) => item.id))
+  const valid = new Set(validIds)
+  if (mode === "recall") {
+    const input = call.input || {}
+    const viewId = valid.has(String(input.viewId)) ? String(input.viewId) : ""
+    const relation = viewId && ["same", "refine", "related"].includes(input.relation) ? input.relation : "none"
+    return json({ viewId: relation === "none" ? "" : viewId, relation, reason: clip(input.reason, 200), model: MODEL })
+  }
   if (mode === "organize") {
     const assignments = (call.input.assignments || [])
       .filter((a) => valid.has(String(a.id)) && clip(a.label, 40))
       .map((a) => ({ id: String(a.id), label: clip(a.label, 40) }))
-    return json({ dimension: clip(call.input.dimension, 40).toLowerCase() || "custom", assignments })
+    return json({ dimension: clip(call.input.dimension, 40).toLowerCase() || "custom", assignments, model: MODEL })
   }
   const matches = (call.input.matches || [])
     .filter((m) => valid.has(String(m.id)))
     .map((m) => ({ id: String(m.id), reason: clip(m.reason, 160) }))
-  return json({ matches })
+  return json({ matches, model: MODEL })
 }
 
 export const config = { path: "/api/ask" }

@@ -356,6 +356,46 @@ async function saveTranscript(id: string, body: any) {
   return { status: "done" };
 }
 
+// ---------- views: the history of AI organize / find runs ----------
+async function listViews() {
+  const { data, error } = await sb.from("inspo_views")
+    .select("id,mode,instruction,dimension,labels,item_count,parent_id,recall,model,created_at")
+    .order("created_at", { ascending: false }).limit(200);
+  if (error) throw new Error(error.message);
+  return { views: data ?? [] };
+}
+async function getView(id: string) {
+  const { data, error } = await sb.from("inspo_views").select("*").eq("id", id).single();
+  if (error) throw new Error("No such view");
+  return { view: data };
+}
+async function saveView(body: any) {
+  const mode = body.mode === "find" ? "find" : "organize";
+  const instruction = String(body.instruction ?? "").trim().slice(0, 500);
+  if (!instruction) throw new Error("A view needs the instruction that made it");
+  const assignments: Record<string, string> = {};
+  for (const [id, label] of Object.entries(body.assignments ?? {}).slice(0, 3000)) {
+    const l = String(label).trim().slice(0, 40);
+    if (l) assignments[id] = l;
+  }
+  const labels: Record<string, number> = {};
+  for (const l of Object.values(assignments)) labels[l] = (labels[l] ?? 0) + 1;
+  const matches = (Array.isArray(body.matches) ? body.matches : []).slice(0, 3000)
+    .map((m: any) => ({ id: String(m.id), reason: String(m.reason ?? "").slice(0, 160) }));
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const dimension = /^[a-z0-9][a-z0-9 _-]{0,39}$/i.test(String(body.dimension ?? "")) ? String(body.dimension) : null;
+  const r = body.recall && typeof body.recall === "object" ? body.recall : null;
+  const { data, error } = await sb.from("inspo_views").insert({
+    mode, instruction, dimension, labels, assignments, matches,
+    item_count: mode === "organize" ? Object.keys(assignments).length : matches.length,
+    parent_id: typeof body.parent_id === "string" && uuid.test(body.parent_id) ? body.parent_id : null,
+    recall: r ? { view_id: String(r.view_id ?? "").slice(0, 40), relation: String(r.relation ?? "").slice(0, 20), reason: String(r.reason ?? "").slice(0, 200) } : null,
+    model: body.model ? String(body.model).slice(0, 60) : null,
+  }).select("id,mode,instruction,dimension,labels,item_count,parent_id,recall,model,created_at").single();
+  if (error) throw new Error(error.message);
+  return { view: data };
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
   const url = new URL(req.url);
@@ -374,6 +414,7 @@ Deno.serve(async (req) => {
     }
     if (req.method === "GET" && a === "items" && !b) return json(await listItems(url));
     if (req.method === "GET" && a === "ping") return json({ ok: true });
+    if (req.method === "GET" && a === "views") return json(b ? await getView(b) : await listViews());
     if (req.method === "POST") {
       const body = await req.json().catch(() => ({}));
       if (a === "import") return json(await importItems(body));
@@ -385,6 +426,7 @@ Deno.serve(async (req) => {
         if (error) throw new Error(error.message);
         return json({ ok: true });
       }
+      if (a === "views" && !b) return json(await saveView(body));
       if (a === "facets" && !b) {
         const dimension = String(body.dimension ?? "").trim();
         if (!/^[a-z0-9][a-z0-9 _-]{0,39}$/i.test(dimension)) throw new Error("Dimension names are 1-40 letters, numbers, spaces or dashes");
@@ -400,6 +442,11 @@ Deno.serve(async (req) => {
         if (error) throw new Error(error.message);
         return json({ ok: true });
       }
+    }
+    if (req.method === "DELETE" && a === "views" && b) {
+      const { error } = await sb.from("inspo_views").delete().eq("id", b);
+      if (error) throw new Error(error.message);
+      return json({ ok: true });
     }
     if (req.method === "DELETE" && a === "facets" && b) {
       const { data, error } = await sb.rpc("inspo_drop_facet", { p_dimension: decodeURIComponent(b) });

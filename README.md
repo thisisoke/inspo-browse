@@ -17,6 +17,8 @@ This fork reads from Supabase instead of static JSON. See `supabase/`:
 - `migrations/001_inspo_schema.sql`: `inspo_items`, `inspo_media`, `inspo_audio`, `inspo_themes`, `inspo_category_history`, plus a private `inspo` storage bucket. RLS is on with no policies, so the public key can read nothing.
 - `functions/inspo-api`: the only door in. It needs the owner key in an `x-inspo-key` header (Edge Function secret `INSPO_KEY`). Optional secret `OPENAI_API_KEY` turns on audio transcription.
 - Categories live on each item (`theme_id`, `tags`, `summary`, `categorized_by`). Every change is logged in `inspo_category_history`, and `inspo_set_category(...)` recategorizes an item while keeping the trail.
+- **Ask Claude** (`netlify/functions/ask.mjs`, route `/api/ask`) organizes the library along a new dimension or finds items by meaning. It needs `ANTHROPIC_API_KEY` in Netlify (scope: Functions). Results live in `inspo_items.facets`.
+- **History of views:** every organize/find run is saved in `inspo_views` (instruction, label counts, a snapshot of which item got which label, and `parent_id` when it refined an earlier view). Before a new organize run, Claude is shown past views and may reuse one ("same": only label new items), refine one ("refine": earlier labels are the starting point) or borrow its labels ("related"). Tick "Start fresh" to skip that.
 - `INSPO_KEY=... node scripts/import.mjs [--sample]` pushes existing Pinfield JSON files into the database.
 - Open the site once with `/#key=YOUR_KEY` to sign a new device in.
 
