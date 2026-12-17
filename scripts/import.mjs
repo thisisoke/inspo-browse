@@ -61,6 +61,8 @@ for (const { file, source } of jobs) {
     item.media = []
     for (const m of raw.media || []) {
       const next = { ...m }
+      // X puts the still frame of a video in `url` and the mp4 in `video_url`.
+      if ((m.type === "video" || m.type === "gif" || m.type === "animated_gif") && !m.poster && /^https?:/i.test(m.url || "")) next.poster = m.url
       const localRef = [m.src, m.url].find(isLocal)
       if (localRef) {
         const stored = await uploadLocal(localRef.replace(/^\//, ""))

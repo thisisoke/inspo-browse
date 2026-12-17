@@ -1,5 +1,17 @@
 # Collect my saves into Inspo
 
+## First run: X bookmarks only (small test)
+
+1. `git pull` on branch `claude/upbeat-planck-vlpgxm` (or after PR #1 is merged, `main`). No `npm install` needed; the importer has no dependencies and needs Node 18 or newer.
+2. Open Claude Code in the repo folder with Claude in Chrome connected, signed in to X.
+3. Tell it: *"Read COLLECT_PROMPT.md and follow it, but for this first run do only X bookmarks, only my newest 30, and skip likes, Threads, Instagram and Pinterest."* It should write `data/bookmarks.json` and show you counts and samples.
+4. If the samples look right, run the import yourself (keeps the key in your terminal):
+   `INSPO_KEY=<owner key> node scripts/import.mjs data/bookmarks.json`
+5. Reload https://inspo-browse.netlify.app. The posts should be on the board, sorted into themes.
+6. Re-running is safe (items are de-duplicated by source + id), so the full run later just adds what's new.
+
+## The full prompt
+
 Paste the block below into Claude Code running **on my Mac, inside a clone of this repo**, with Claude in Chrome (or the built-in browser) connected and me already signed in to each site.
 
 ```text
