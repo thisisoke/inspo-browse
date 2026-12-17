@@ -1,7 +1,7 @@
 {
-  "title": "Pinfield",
-  "label": "Pinfield",
-  "mark": "logo",
+  "title": "Inspo",
+  "label": "Inspo",
+  "mark": "text",
   "description": "A quiet board of the posts you saved.",
   "xUserId": "",
   "xHandle": "",
@@ -41,10 +41,10 @@
     "resetYes": "Reset",
     "resetNo": "Cancel",
     "empty": "Nothing to show yet",
-    "emptyAction": "Turn on a source in Settings",
+    "emptyAction": "Add something",
     "loadError": "Could not load posts",
     "retry": "Retry",
     "recenter": "Recenter",
-    "emptyBoard": "Nothing to show yet"
+    "emptyBoard": "Nothing saved yet"
   }
 }

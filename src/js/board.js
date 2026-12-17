@@ -55,6 +55,7 @@ function readStore() {
 }
 
 function controlZone(event) {
+  if (event.target.closest("[data-interactive]")) return true
   const video = event.target.closest("video")
   if (!video || video.dataset.motion !== "video") return false
   const rect = video.getBoundingClientRect()

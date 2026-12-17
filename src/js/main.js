@@ -1,11 +1,14 @@
 import { clearStoredLayout, mountBoard } from "./board.js"
 import { mountFullscreen } from "./fullscreen.js"
 import { paintMark } from "./mark.js"
-import { mergeItems, normalizeItem, unwrapFile, withLikes } from "./normalize.js"
+import { AuthError, adoptKeyFromHash, api, getKey } from "./api.js"
+import { mountAsk } from "./ask.js"
+import { fromApi, searchText } from "./library.js"
+import { mountAdd, mountSearch, showLock } from "./panels.js"
 import { applyAppearance, configureSettings, mountSettings, readSettings, syncMotionClass, visibleItem } from "./settings.js"
 import { formatUpdateStamp } from "./text.js"
-import { classifyItem } from "./themes.js"
 
+adoptKeyFromHash()
 configureSettings("pinfield.settings.v1")
 applyAppearance()
 syncMotionClass()
@@ -111,6 +114,50 @@ let labels = FALLBACK_LABELS
 let settingsReady = false
 let starting = false
 
+let query = ""
+let reportSearch = () => {}
+let found = null
+let dbThemeFile = { order: [], themes: [] }
+let groupBy = localStorage.getItem("inspo.groupBy") || "theme"
+
+const slugOf = (text) => text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "other"
+
+// "Theme" uses the stored theme; any other choice groups by an AI-made dimension (item.facets).
+function applyGrouping() {
+  if (groupBy !== "theme" && !allItems.some((item) => item.facets?.[groupBy])) groupBy = "theme"
+  if (groupBy === "theme") {
+    for (const item of allItems) {
+      item.theme = item.dbTheme
+      item.themeLabel = item.dbThemeLabel
+    }
+    themeFile = dbThemeFile
+    return
+  }
+  const counts = new Map()
+  for (const item of allItems) {
+    const label = item.facets?.[groupBy] || ""
+    item.themeLabel = label || "Other"
+    item.theme = label ? `f-${slugOf(label)}` : "other"
+    if (label) counts.set(item.theme, { label, n: (counts.get(item.theme)?.n || 0) + 1 })
+  }
+  const ranked = [...counts.entries()].sort((a, b) => b[1].n - a[1].n)
+  themeFile = { order: ranked.map(([id]) => id), themes: ranked.map(([id, v]) => ({ id, label: v.label })) }
+}
+
+function applySearch() {
+  const cards = [...document.querySelectorAll(".world .card")]
+  const byId = new Map(allItems.map((item) => [item.id, searchText(item)]))
+  let matches = 0
+  for (const card of cards) {
+    const hit = (!query || (byId.get(card.dataset.id) || "").includes(query)) && (!found || found.has(card.dataset.id))
+    card.classList.toggle("is-dim", !hit)
+    if (found?.get(card.dataset.id)) card.title = found.get(card.dataset.id)
+    else card.removeAttribute("title")
+    if (hit) matches += 1
+  }
+  reportSearch(matches, cards.length)
+}
+
 function showBoard() {
   unmount()
   mounted = false
@@ -124,12 +171,13 @@ function showBoard() {
   showStatus("hidden")
   unmount = mountBoard(viewport, items, themeFile) || (() => {})
   mounted = true
+  applySearch()
 }
 
 async function start() {
   if (starting) return
   starting = true
-  showStatus("loading")
+  if (!mounted) showStatus("loading")
   try {
     let ui = { title: "Pinfield", label: "Pinfield", mark: "logo", labels: {} }
     try {
@@ -139,46 +187,40 @@ async function start() {
     }
     labels = applyUi(ui)
 
-    let board
-    try {
-      board = await readFile("data/board.json")
-    } catch {
-      showStatus("error")
+    if (!getKey()) {
+      showLock(start)
+      showStatus("hidden")
       return
     }
-
-    const books = unwrapFile(board.bookmarks || [])
-    const threads = board.threads === false ? { generated_at: null, items: [] } : unwrapFile(board.threads || [])
-    const likes = unwrapFile(board.likes || [])
-    const bookmarks = mergeItems(
-      books.items.map((item, index) => normalizeItem(item, "x", index)),
-      threads.items.map((item, index) => normalizeItem(item, "threads", index)),
-      board.bookmarkLimit,
-    )
-    const items = withLikes(
-      bookmarks,
-      likes.items.map((item, index) => normalizeItem(item, "like", index)),
-      board.likeLimit,
-    )
+    let data
     try {
-      themeFile = await readFile("data/themes.json")
-    } catch {
-      themeFile = { order: [], themes: [] }
+      data = await api.items("?limit=1000")
+    } catch (error) {
+      if (error instanceof AuthError) {
+        showLock(start, "Please sign in again.")
+        showStatus("hidden")
+      } else showStatus("error")
+      return
     }
-    const themeList = Array.isArray(themeFile.themes) ? themeFile.themes : []
+    const themeList = data.themes || []
+    dbThemeFile = { order: themeList.map((theme) => theme.id), themes: themeList }
+    const labelOf = new Map(themeList.map((theme) => [theme.id, theme.label]))
+    const items = data.items.map((row, index) => fromApi(row, index))
     for (const item of items) {
-      const theme = classifyItem(item, themeList)
-      item.theme = theme.id
-      item.themeLabel = theme.label
+      item.dbTheme = item.theme
+      item.dbThemeLabel = labelOf.get(item.theme) || "Other"
     }
+    const board = { generated_at: new Date().toISOString() }
     const updateLabel = formatUpdateStamp(board.generated_at || "")
     if (updateLabel && updatedEl) updatedEl.textContent = updateLabel
     allItems = items
+    applyGrouping()
     if (!allItems.length) {
       showStatus("empty")
       return
     }
     showBoard()
+    applySearch()
   } catch {
     showStatus("error")
   } finally {
@@ -211,11 +253,40 @@ function watchSettings() {
   mountFullscreen({ enter: labels.fullscreenEnter, exit: labels.fullscreenExit })
 }
 
+reportSearch = mountSearch((value) => {
+  query = value
+  applySearch()
+})
+mountAdd({
+  onAdded: () => refresh(),
+  onAuthLost: () => showLock(start, "Please sign in again."),
+})
+mountAsk({
+  getItems: () => allItems,
+  getGroupBy: () => groupBy,
+  onGroup: (name) => {
+    groupBy = name
+    localStorage.setItem("inspo.groupBy", name)
+    applyGrouping()
+    showBoard()
+  },
+  onFind: (result) => {
+    found = result
+    applySearch()
+  },
+  onAuthLost: () => showLock(start, "Please sign in again."),
+})
+document.addEventListener("inspo-refresh", () => refresh())
+
+async function refresh() {
+  starting = false
+  await start()
+}
+
 statusAction?.addEventListener("click", () => {
   if (statusAction.dataset.action === "retry") start()
   else {
-    const button = document.querySelector("#settings")
-    if (button && button.getAttribute("aria-expanded") !== "true") button.click()
+    document.querySelector("#add")?.click()
   }
 })
 
