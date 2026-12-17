@@ -385,12 +385,26 @@ Deno.serve(async (req) => {
         if (error) throw new Error(error.message);
         return json({ ok: true });
       }
+      if (a === "facets" && !b) {
+        const dimension = String(body.dimension ?? "").trim();
+        if (!/^[a-z0-9][a-z0-9 _-]{0,39}$/i.test(dimension)) throw new Error("Dimension names are 1-40 letters, numbers, spaces or dashes");
+        const assignments = (Array.isArray(body.assignments) ? body.assignments : []).slice(0, 500)
+          .map((x: any) => ({ id: String(x.id), label: String(x.label ?? "").trim().slice(0, 40) })).filter((x: any) => x.label);
+        const { data, error } = await sb.rpc("inspo_set_facets", { p_dimension: dimension, p_assignments: assignments });
+        if (error) throw new Error(error.message);
+        return json({ updated: data });
+      }
       if (a === "audio" && b && c === "transcript") return json(await saveTranscript(b, body));
       if (a === "audio" && b && c === "notes") {
         const { error } = await sb.from("inspo_audio").update({ notes: body.notes ?? [] }).eq("item_id", b);
         if (error) throw new Error(error.message);
         return json({ ok: true });
       }
+    }
+    if (req.method === "DELETE" && a === "facets" && b) {
+      const { data, error } = await sb.rpc("inspo_drop_facet", { p_dimension: decodeURIComponent(b) });
+      if (error) throw new Error(error.message);
+      return json({ removed: data });
     }
     if (req.method === "DELETE" && a === "items" && b) {
       const { data: media } = await sb.from("inspo_media").select("storage_path,poster_path").eq("item_id", b);

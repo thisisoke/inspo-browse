@@ -53,6 +53,7 @@ export function fromApi(row, index) {
   item.tags = row.tags || []
   item.summary = row.summary || ""
   item.theme = row.theme_id || "other"
+  item.facets = row.facets && typeof row.facets === "object" ? row.facets : {}
   item.audio = null
   if (row.source === "audio") {
     item.audio = { ...(row.audio || { status: "uploaded", segments: [], notes: [] }), url: audioFile?.url || "" }

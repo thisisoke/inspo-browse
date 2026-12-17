@@ -44,6 +44,8 @@ export const api = {
   saveNotes: (id, notes) => call(`audio/${id}/notes`, { method: "POST", body: { notes } }),
   setCategory: (id, theme_id, tags) => call(`items/${id}/category`, { method: "POST", body: { theme_id, tags } }),
   remove: (id) => call(`items/${id}`, { method: "DELETE" }),
+  saveFacets: (dimension, assignments) => call("facets", { method: "POST", body: { dimension, assignments } }),
+  dropFacet: (dimension) => call(`facets/${encodeURIComponent(dimension)}`, { method: "DELETE" }),
   importItems: (items) => call("import", { method: "POST", body: { items } }),
 }
 
@@ -54,4 +56,17 @@ export async function putFile(signedUrl, file) {
   form.append("", file)
   const response = await fetch(signedUrl, { method: "PUT", body: form })
   if (!response.ok) throw new Error(`Upload failed (${response.status})`)
+}
+
+// Claude-powered questions run in a Netlify Function (the Anthropic key lives in Netlify, not in the page).
+export async function askClaude(payload) {
+  const response = await fetch("/api/ask", {
+    method: "POST",
+    headers: { "x-inspo-key": getKey(), "content-type": "application/json" },
+    body: JSON.stringify(payload),
+  })
+  if (response.status === 401) throw new AuthError("unauthorized")
+  const data = await response.json().catch(() => ({}))
+  if (!response.ok) throw new Error(data.error || `Request failed (${response.status})`)
+  return data
 }
