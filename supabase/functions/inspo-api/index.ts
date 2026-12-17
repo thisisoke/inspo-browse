@@ -1,8 +1,12 @@
 // inspo-api: the only door into the inspo_* tables and the `inspo` storage bucket.
-// Auth: every request must carry the owner key in `x-inspo-key`. The key is checked against a
-// SHA-256 hash in inspo_settings (or, if set, the INSPO_KEY secret).
+// Auth: every data request carries `x-inspo-key`, which is either a session token (issued after a
+// passkey sign-in) or the long owner key (break-glass). Both are checked by hash, never stored plain.
 // The function runs with the service role, so RLS stays locked for everyone else.
 import { createClient } from "npm:@supabase/supabase-js@2";
+import {
+  generateAuthenticationOptions, generateRegistrationOptions,
+  verifyAuthenticationResponse, verifyRegistrationResponse,
+} from "npm:@simplewebauthn/server@13";
 
 const sb = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, {
   auth: { persistSession: false },
@@ -41,8 +45,95 @@ async function authorized(req: Request) {
   if (!key) return false;
   const envKey = Deno.env.get("INSPO_KEY");
   if (envKey && safeEqual(key, envKey)) return true;
+  const keyHash = await sha256(key);
   const hash = await ownerHash();
-  return !!hash && safeEqual(await sha256(key), hash);
+  if (hash && safeEqual(keyHash, hash)) return true;
+  if (key.startsWith("s_")) {
+    const { data } = await sb.from("inspo_sessions").select("expires_at").eq("token_hash", keyHash).gt("expires_at", new Date().toISOString()).maybeSingle();
+    return !!data;
+  }
+  return false;
+}
+
+// ---------- passkeys ----------
+const b64u = {
+  enc: (u: Uint8Array) => btoa(String.fromCharCode(...u)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""),
+  dec: (v: string) => Uint8Array.from(atob(v.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (v.length % 4)) % 4)), (c) => c.charCodeAt(0)),
+};
+const DEFAULT_ORIGINS = ["https://inspo-browse.netlify.app"];
+async function passkeyOrigin(req: Request) {
+  const { data } = await sb.from("inspo_settings").select("value").eq("key", "webauthn_origins").maybeSingle();
+  const allowed = data?.value ? data.value.split(",").map((o: string) => o.trim()) : DEFAULT_ORIGINS;
+  const origin = req.headers.get("origin") ?? "";
+  if (!allowed.includes(origin)) throw new Error("This address isn't allowed to use passkeys");
+  return { origin, rpID: new URL(origin).hostname };
+}
+async function saveChallenge(challenge: string, purpose: "register" | "auth") {
+  await sb.from("inspo_challenges").delete().lt("expires_at", new Date().toISOString());
+  const { data, error } = await sb.from("inspo_challenges")
+    .insert({ challenge, purpose, expires_at: new Date(Date.now() + 5 * 60_000).toISOString() }).select("id").single();
+  if (error) throw new Error(error.message);
+  return data.id as string;
+}
+async function takeChallenge(id: string, purpose: string) {
+  const { data } = await sb.from("inspo_challenges").delete().eq("id", id).eq("purpose", purpose)
+    .gt("expires_at", new Date().toISOString()).select("challenge").maybeSingle();
+  if (!data) throw new Error("That attempt expired. Try again.");
+  return data.challenge as string;
+}
+async function newSession(via: string) {
+  const token = "s_" + b64u.enc(crypto.getRandomValues(new Uint8Array(32)));
+  await sb.from("inspo_sessions").delete().lt("expires_at", new Date().toISOString());
+  await sb.from("inspo_sessions").insert({ token_hash: await sha256(token), via, expires_at: new Date(Date.now() + 30 * 86_400_000).toISOString() });
+  return token;
+}
+async function authOptions(req: Request) {
+  const { rpID } = await passkeyOrigin(req);
+  const { data: creds } = await sb.from("inspo_passkeys").select("id,transports");
+  if (!creds?.length) return { registered: false };
+  const options = await generateAuthenticationOptions({
+    rpID, userVerification: "required",
+    allowCredentials: creds.map((c) => ({ id: c.id, transports: c.transports ?? undefined })),
+  });
+  return { registered: true, options, challengeId: await saveChallenge(options.challenge, "auth") };
+}
+async function authVerify(req: Request, body: any) {
+  const { origin, rpID } = await passkeyOrigin(req);
+  const expectedChallenge = await takeChallenge(String(body.challengeId), "auth");
+  const { data: cred } = await sb.from("inspo_passkeys").select("*").eq("id", String(body.response?.id)).maybeSingle();
+  if (!cred) throw new Error("That passkey isn't registered here");
+  const v = await verifyAuthenticationResponse({
+    response: body.response, expectedChallenge, expectedOrigin: origin, expectedRPID: rpID, requireUserVerification: true,
+    credential: { id: cred.id, publicKey: b64u.dec(cred.public_key), counter: Number(cred.counter), transports: cred.transports ?? undefined },
+  });
+  if (!v.verified) throw new Error("Passkey check failed");
+  await sb.from("inspo_passkeys").update({ counter: v.authenticationInfo.newCounter, last_used_at: new Date().toISOString() }).eq("id", cred.id);
+  return { token: await newSession("passkey") };
+}
+async function registerOptions(req: Request) {
+  const { rpID } = await passkeyOrigin(req);
+  const { data: creds } = await sb.from("inspo_passkeys").select("id,transports");
+  const options = await generateRegistrationOptions({
+    rpName: "Inspo", rpID, userName: "owner", userID: new TextEncoder().encode("inspo-owner"), attestationType: "none",
+    excludeCredentials: (creds ?? []).map((c) => ({ id: c.id, transports: c.transports ?? undefined })),
+    authenticatorSelection: { residentKey: "preferred", userVerification: "required" },
+  });
+  return { options, challengeId: await saveChallenge(options.challenge, "register") };
+}
+async function registerVerify(req: Request, body: any) {
+  const { origin, rpID } = await passkeyOrigin(req);
+  const expectedChallenge = await takeChallenge(String(body.challengeId), "register");
+  const v = await verifyRegistrationResponse({
+    response: body.response, expectedChallenge, expectedOrigin: origin, expectedRPID: rpID, requireUserVerification: true,
+  });
+  if (!v.verified || !v.registrationInfo) throw new Error("Passkey registration failed");
+  const c = v.registrationInfo.credential;
+  const { error } = await sb.from("inspo_passkeys").insert({
+    id: c.id, public_key: b64u.enc(c.publicKey), counter: c.counter,
+    transports: c.transports ?? body.response?.response?.transports ?? null, label: String(body.label ?? "").slice(0, 80) || null,
+  });
+  if (error) throw new Error(error.message);
+  return { ok: true, token: await newSession("passkey") };
 }
 
 // ---------- rule-based categorizer (same idea as the original themes.js) ----------
@@ -267,11 +358,20 @@ async function saveTranscript(id: string, body: any) {
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
-  if (!(await authorized(req))) return json({ error: "unauthorized" }, 401);
   const url = new URL(req.url);
   const parts = url.pathname.replace(/^\/(functions\/v1\/)?inspo-api\/?/, "").split("/").filter(Boolean);
   const [a, b, c] = parts;
   try {
+    // Sign-in endpoints are the only ones that don't need to be signed in already.
+    if (req.method === "POST" && a === "auth" && (b === "options" || b === "verify")) {
+      const body = await req.json().catch(() => ({}));
+      return json(b === "options" ? await authOptions(req) : await authVerify(req, body));
+    }
+    if (!(await authorized(req))) return json({ error: "unauthorized" }, 401);
+    if (req.method === "POST" && a === "auth" && b === "register") {
+      const body = await req.json().catch(() => ({}));
+      return json(c === "options" ? await registerOptions(req) : await registerVerify(req, body));
+    }
     if (req.method === "GET" && a === "items" && !b) return json(await listItems(url));
     if (req.method === "GET" && a === "ping") return json({ ok: true });
     if (req.method === "POST") {

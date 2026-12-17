@@ -1187,3 +1187,8 @@ html[data-theme="dark"] .audio-wave i.is-done { background: var(--ink); }
 .audio-line:hover .audio-star, .audio-line.is-idea .audio-star { opacity: 1; color: var(--outremer); }
 .audio-status { margin: 0; font-size: 13px; color: var(--muted); }
 .audio-retry { justify-self: start; height: 30px; font-size: 13px; }
+.lock-form { display: grid; gap: 12px; }
+.lock-form[hidden] { display: none; }
+.lock-card .lock-quiet { background: none; color: var(--muted); height: 32px; font-weight: 400; }
+html[data-theme="dark"] .lock-card .lock-quiet { background: none; color: var(--muted); }
+.lock-card button:disabled { opacity: 0.5; cursor: default; }

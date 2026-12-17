@@ -1,11 +1,11 @@
-import { API_BASE, BAKED_KEY } from "./config.js"
+import { API_BASE } from "./config.js"
 
 const KEY = "inspo.key"
 
 export class AuthError extends Error {}
 
 export function getKey() {
-  return localStorage.getItem(KEY) || BAKED_KEY || ""
+  return localStorage.getItem(KEY) || ""
 }
 export function setKey(value) {
   localStorage.setItem(KEY, value.trim())
@@ -35,6 +35,7 @@ async function call(path, { method = "GET", body } = {}) {
 }
 
 export const api = {
+  ping: () => call("ping"),
   items: (params = "") => call(`items${params}`),
   saveLink: (url) => call("link", { method: "POST", body: { url } }),
   signUpload: (filename, kind) => call("upload/sign", { method: "POST", body: { filename, kind } }),

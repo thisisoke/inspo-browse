@@ -167,7 +167,7 @@ async function start() {
       data = await api.items("?limit=1000")
     } catch (error) {
       if (error instanceof AuthError) {
-        showLock(start, "That key didn't work. Try again.")
+        showLock(start, "Please sign in again.")
         showStatus("hidden")
       } else showStatus("error")
       return
@@ -225,7 +225,7 @@ reportSearch = mountSearch((value) => {
 })
 mountAdd({
   onAdded: () => refresh(),
-  onAuthLost: () => showLock(start, "Your key was rejected. Enter it again."),
+  onAuthLost: () => showLock(start, "Please sign in again."),
 })
 document.addEventListener("inspo-refresh", () => refresh())
 

@@ -137,14 +137,6 @@ await cp(themesFile, path.join(dist, "data", "themes.json"))
 await writeFile(path.join(dist, "data", "ui.json"), `${JSON.stringify(ui, null, 2)}\n`)
 await copyTree(path.join(root, "src"), dist)
 
-// Netlify sets INSPO_KEY at build time. It is written only into dist/, never into the repo.
-if (process.env.INSPO_KEY) {
-  const configFile = path.join(dist, "js", "config.js")
-  const current = await readFile(configFile, "utf8")
-  await writeFile(configFile, current.replace('BAKED_KEY = ""', `BAKED_KEY = ${JSON.stringify(process.env.INSPO_KEY)}`))
-  console.log("Owner key baked into dist/js/config.js")
-}
-
 for (const relative of mediaFiles(shown)) {
   const source = path.join(root, relative)
   if (!(await exists(source))) continue

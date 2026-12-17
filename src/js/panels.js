@@ -1,4 +1,5 @@
 import { AuthError, api, putFile, setKey } from "./api.js"
+import { createPasskey, hasPasskey, passkeysSupported, signInWithPasskey } from "./passkey.js"
 import { transcribeBlob } from "./whisper.js"
 
 function el(tag, className, text) {
@@ -12,26 +13,97 @@ function el(tag, className, text) {
 export function showLock(onUnlock, message = "") {
   document.querySelector(".lock")?.remove()
   const wrap = el("div", "lock")
-  const form = el("form", "lock-card")
-  form.append(el("h2", "", "Enter your key"))
-  const note = el("p", "lock-note", message || "This board is private. Paste the owner key once per device.")
-  const input = document.createElement("input")
-  input.type = "password"
-  input.placeholder = "Owner key"
-  input.autocomplete = "current-password"
-  const go = el("button", "", "Open board")
-  go.type = "submit"
-  form.append(note, input, go)
-  form.addEventListener("submit", (event) => {
-    event.preventDefault()
-    if (!input.value.trim()) return
-    setKey(input.value)
+  const card = el("div", "lock-card")
+  wrap.appendChild(card)
+  document.body.appendChild(wrap)
+
+  const finish = () => {
     wrap.remove()
     onUnlock()
-  })
-  wrap.appendChild(form)
-  document.body.appendChild(wrap)
-  input.focus()
+  }
+
+  function offerPasskey() {
+    card.replaceChildren(el("h2", "", "Skip the key next time?"))
+    card.append(el("p", "lock-note", "Create a passkey and this device unlocks with Face ID or Touch ID."))
+    const create = el("button", "", "Create passkey")
+    const skip = el("button", "lock-quiet", "Not now")
+    const note = el("p", "lock-note")
+    create.type = skip.type = "button"
+    create.addEventListener("click", async () => {
+      create.disabled = true
+      try {
+        await createPasskey(navigator.platform || "device")
+        finish()
+      } catch (error) {
+        note.textContent = error.name === "NotAllowedError" ? "Cancelled. You can try again." : error.message
+        create.disabled = false
+      }
+    })
+    skip.addEventListener("click", finish)
+    card.append(create, skip, note)
+  }
+
+  function keyForm(note) {
+    const form = el("form", "lock-form")
+    const input = document.createElement("input")
+    input.type = "password"
+    input.placeholder = "Owner key"
+    input.autocomplete = "current-password"
+    const go = el("button", "", "Open board")
+    go.type = "submit"
+    form.append(input, go)
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault()
+      if (!input.value.trim()) return
+      setKey(input.value)
+      try {
+        await api.ping()
+      } catch {
+        note.textContent = "That key didn't work."
+        input.select()
+        return
+      }
+      if (passkeysSupported()) offerPasskey()
+      else finish()
+    })
+    return { form, input }
+  }
+
+  async function render() {
+    const registered = passkeysSupported() && (await hasPasskey())
+    card.replaceChildren(el("h2", "", "Inspo"))
+    const note = el("p", "lock-note", message || (registered ? "Unlock with your passkey." : "Enter your owner key to get in."))
+    card.appendChild(note)
+    const { form, input } = keyForm(note)
+    if (registered) {
+      const unlock = el("button", "", "Unlock with passkey")
+      unlock.type = "button"
+      const more = el("button", "lock-quiet", "Use owner key instead")
+      more.type = "button"
+      form.hidden = true
+      unlock.addEventListener("click", async () => {
+        unlock.disabled = true
+        try {
+          await signInWithPasskey()
+          finish()
+        } catch (error) {
+          note.textContent = error.name === "NotAllowedError" ? "Cancelled. Try again, or use the owner key." : error.message
+          unlock.disabled = false
+        }
+      })
+      more.addEventListener("click", () => {
+        form.hidden = false
+        more.hidden = true
+        input.focus()
+      })
+      card.append(unlock, more, form)
+      unlock.focus()
+    } else {
+      card.appendChild(form)
+      input.focus()
+    }
+  }
+  render()
 }
 
 // ---- search ------------------------------------------------------------------
