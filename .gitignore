@@ -3,3 +3,14 @@ dist/
 .env
 data/cache/
 *.log
+
+# Personal saves: these go to Supabase, never to git
+data/bookmarks.json
+data/likes.json
+data/threads.json
+data/instagram.json
+data/pinterest.json
+media/x/
+media/threads/
+media/instagram/
+media/pinterest/
